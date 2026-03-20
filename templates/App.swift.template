@@ -1,0 +1,15 @@
+//
+//  __PROJECT_NAME__App.swift
+//  __PROJECT_NAME__
+//
+
+import SwiftUI
+
+@main
+struct __STRUCT_NAME__: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+        }
+    }
+}

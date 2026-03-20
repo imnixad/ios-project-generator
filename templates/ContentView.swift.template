@@ -1,0 +1,19 @@
+//
+//  ContentView.swift
+//  __PROJECT_NAME__
+//
+
+import SwiftUI
+
+struct ContentView: View {
+    var body: some View {
+        Text("__PROJECT_NAME__")
+            .font(.title2)
+    }
+}
+
+#if DEBUG
+#Preview {
+    ContentView()
+}
+#endif
