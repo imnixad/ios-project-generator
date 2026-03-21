@@ -75,13 +75,23 @@ to_pascal_case() {
   echo "$f$r"
 }
 
-# SPM Package.swift uses .v13 … .v18 in swift-tools 5.9; clamp with warning.
+# SPM Package.swift: iOS major → .v13…v18; swift-tools-version must expose that IOSVersion in PackageDescription.
 spm_ios_enum_major() {
   local raw="${1%%.*}"
   raw=$((10#$raw)) || raw=16
   if (( raw < 13 )); then print_warn "iOS major $raw raised to 13 for Package.swift"; raw=13; fi
-  if (( raw > 18 )); then print_warn "iOS major $raw clamped to 18 for Package.swift (swift-tools 5.9)"; raw=18; fi
+  if (( raw > 18 )); then print_warn "iOS major $raw clamped to 18 for Package.swift"; raw=18; fi
   echo "$raw"
+}
+
+# Minimum swift-tools-version for .iOS(.vN) (aligned with SwiftPM / PackageDescription releases).
+spm_swift_tools_for_ios_major() {
+  local m="$1"
+  if (( m >= 18 )); then echo "6.0"   # .v18 → PackageDescription 6.0
+  elif (( m >= 17 )); then echo "5.9" # .v17
+  elif (( m >= 16 )); then echo "5.7" # .v16
+  else echo "5.5"                     # .v13…v15
+  fi
 }
 
 lowercase_bundle_token() {
@@ -99,17 +109,62 @@ require_xcode() {
   fi
 }
 
+require_python3() {
+  if ! command -v python3 &>/dev/null; then
+    print_err "python3 not found. Template substitution requires Python 3."
+    exit 1
+  fi
+}
+
+# Replaces __PROJECT_NAME__, __STRUCT_NAME__, __AUTHOR__, __DATE__ (safe for any author string).
 substitute_template() {
   local src="$1" dest="$2"
-  sed -e "s/__PROJECT_NAME__/${PROJECT_NAME}/g" \
-      -e "s/__STRUCT_NAME__/${STRUCT_NAME}/g" \
-      "$src" > "$dest"
+  export PROJECT_NAME STRUCT_NAME AUTHOR_NAME HEADER_DATE
+  python3 -c '
+import pathlib, os, sys
+src, dest = sys.argv[1], sys.argv[2]
+t = pathlib.Path(src).read_text(encoding="utf-8")
+for old, key in [
+    ("__PROJECT_NAME__", "PROJECT_NAME"),
+    ("__STRUCT_NAME__", "STRUCT_NAME"),
+    ("__AUTHOR__", "AUTHOR_NAME"),
+    ("__DATE__", "HEADER_DATE"),
+]:
+    t = t.replace(old, os.environ[key])
+pathlib.Path(dest).write_text(t, encoding="utf-8")
+' "$src" "$dest"
+}
+
+# Body from caller stdin; header uses PROJECT_NAME, AUTHOR_NAME, HEADER_DATE (any characters safe).
+write_swift_with_header() {
+  local dest="$1" swift_basename="$2"
+  export W_DEST="$dest" W_SWIFT="$swift_basename" PROJECT_NAME AUTHOR_NAME HEADER_DATE
+  python3 -c '
+import pathlib, os, sys
+dest = os.environ["W_DEST"]
+swift = os.environ["W_SWIFT"]
+project = os.environ["PROJECT_NAME"]
+author = os.environ["AUTHOR_NAME"]
+date = os.environ["HEADER_DATE"]
+body = sys.stdin.read()
+header = (
+    "//\n"
+    f"//  {swift}\n"
+    f"//  {project}\n"
+    "//\n"
+    f"//  Created by {author} on {date}.\n"
+    "//\n"
+    "\n"
+)
+pathlib.Path(dest).write_text(header + body, encoding="utf-8")
+'
 }
 
 # --- prompts -----------------------------------------------------------------
 print_header "Interactive iOS modular project generator"
 
 require_xcode
+require_python3
 
 echo "${C_DIM}Templates: $TEMPLATE_DIR${C_RESET}"
 echo ""
@@ -126,6 +181,24 @@ if ! [[ "$PROJECT_NAME" =~ ^[A-Za-z][A-Za-z0-9]*$ ]]; then
   exit 1
 fi
 STRUCT_NAME="${PROJECT_NAME}App"
+
+AUTHOR_SUGGEST="$(git config user.name 2>/dev/null || true)"
+AUTHOR_SUGGEST="$(trim "$AUTHOR_SUGGEST")"
+if [[ -z "$AUTHOR_SUGGEST" ]]; then
+  AUTHOR_SUGGEST="$(id -F 2>/dev/null || true)"
+  AUTHOR_SUGGEST="$(trim "$AUTHOR_SUGGEST")"
+fi
+if [[ -n "$AUTHOR_SUGGEST" ]]; then
+  read -r -p "$(echo ${C_CYAN}Author name${C_RESET}) (file headers) [$AUTHOR_SUGGEST]: " AUTHOR_NAME
+else
+  read -r -p "$(echo ${C_CYAN}Author name${C_RESET}) (file headers): " AUTHOR_NAME
+fi
+AUTHOR_NAME="$(trim "${AUTHOR_NAME:-$AUTHOR_SUGGEST}")"
+if [[ -z "$AUTHOR_NAME" ]]; then
+  print_err "Author name is required (used in source file headers)."
+  exit 1
+fi
+HEADER_DATE="$(date "+%d.%m.%y")"
 
 read -r -p "$(echo ${C_CYAN}iOS deployment target${C_RESET}) (e.g. 17.0) [17.0]: " DEPLOYMENT_TARGET
 DEPLOYMENT_TARGET="$(trim "${DEPLOYMENT_TARGET:-17.0}")"
@@ -195,12 +268,15 @@ if [[ -n "${FEATURES_RAW// }" ]]; then
 fi
 
 SPM_MAJOR="$(spm_ios_enum_major "${DEPLOYMENT_TARGET%%.*}")"
+SPM_SWIFT_TOOLS="$(spm_swift_tools_for_ios_major "$SPM_MAJOR")"
 
 # --- filesystem scaffold -----------------------------------------------------
 print_step "Creating folders and sources…"
 
 mkdir -p "$DEST_ROOT/${PROJECT_NAME}/Preview Content"
-mkdir -p "$DEST_ROOT/Packages/Common/Core/Sources/Core"
+mkdir -p "$DEST_ROOT/Packages/Common/Core/Sources/Core/MVI"
+mkdir -p "$DEST_ROOT/Packages/Common/Core/Sources/Core/Networking"
+mkdir -p "$DEST_ROOT/Packages/Common/Core/Sources/Core/Services"
 mkdir -p "$DEST_ROOT/Packages/Common/DesignSystem/Sources/DesignSystem"
 
 substitute_template "$TEMPLATE_DIR/App.swift.template" "$DEST_ROOT/${PROJECT_NAME}/${PROJECT_NAME}App.swift"
@@ -215,7 +291,7 @@ done
 
 # Package.swift — Core
 cat > "$DEST_ROOT/Packages/Common/Core/Package.swift" <<EOF
-// swift-tools-version: 5.9
+// swift-tools-version: ${SPM_SWIFT_TOOLS}
 import PackageDescription
 
 let package = Package(
@@ -233,17 +309,20 @@ let package = Package(
 )
 EOF
 
-cat > "$DEST_ROOT/Packages/Common/Core/Sources/Core/Core.swift" <<'EOF'
-import Foundation
+substitute_template "$TEMPLATE_DIR/Core/MVI/Store.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/MVI/Store.swift"
 
-public enum Core {
-    public static let placeholder = true
-}
-EOF
+substitute_template "$TEMPLATE_DIR/Core/Networking/NetworkError.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/Networking/NetworkError.swift"
+substitute_template "$TEMPLATE_DIR/Core/Networking/Endpoint.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/Networking/Endpoint.swift"
+substitute_template "$TEMPLATE_DIR/Core/Networking/RequestBuilder.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/Networking/RequestBuilder.swift"
+substitute_template "$TEMPLATE_DIR/Core/Networking/HTTPClientProtocol.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/Networking/HTTPClientProtocol.swift"
+substitute_template "$TEMPLATE_DIR/Core/Networking/HTTPClient.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/Networking/HTTPClient.swift"
+
+substitute_template "$TEMPLATE_DIR/Core/Services/KeychainService.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/Services/KeychainService.swift"
+substitute_template "$TEMPLATE_DIR/Core/Services/UserDefaultsService.swift.template" "$DEST_ROOT/Packages/Common/Core/Sources/Core/Services/UserDefaultsService.swift"
 
 # DesignSystem
 cat > "$DEST_ROOT/Packages/Common/DesignSystem/Package.swift" <<EOF
-// swift-tools-version: 5.9
+// swift-tools-version: ${SPM_SWIFT_TOOLS}
 import PackageDescription
 
 let package = Package(
@@ -265,7 +344,7 @@ let package = Package(
 )
 EOF
 
-cat > "$DEST_ROOT/Packages/Common/DesignSystem/Sources/DesignSystem/DesignSystem.swift" <<'EOF'
+write_swift_with_header "$DEST_ROOT/Packages/Common/DesignSystem/Sources/DesignSystem/DesignSystem.swift" "DesignSystem.swift" <<'EOF'
 import SwiftUI
 import Core
 
@@ -278,7 +357,7 @@ EOF
 for ((fi = 0; fi < ${#FEATURES[@]}; fi++)); do
   f="${FEATURES[fi]}"
   cat > "$DEST_ROOT/Packages/Features/${f}/Package.swift" <<EOF
-// swift-tools-version: 5.9
+// swift-tools-version: ${SPM_SWIFT_TOOLS}
 import PackageDescription
 
 let package = Package(
@@ -300,7 +379,7 @@ let package = Package(
     ]
 )
 EOF
-  cat > "$DEST_ROOT/Packages/Features/${f}/Sources/${f}/${f}.swift" <<EOF
+  write_swift_with_header "$DEST_ROOT/Packages/Features/${f}/Sources/${f}/${f}.swift" "${f}.swift" <<EOF
 import SwiftUI
 import Core
 import DesignSystem

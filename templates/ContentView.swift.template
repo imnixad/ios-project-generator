@@ -2,13 +2,15 @@
 //  ContentView.swift
 //  __PROJECT_NAME__
 //
+//  Created by __AUTHOR__ on __DATE__.
+//
 
 import SwiftUI
 
 struct ContentView: View {
     var body: some View {
         Text("__PROJECT_NAME__")
-            .font(.title2)
+            .padding()
     }
 }
 

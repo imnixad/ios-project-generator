@@ -1,0 +1,12 @@
+//
+//  HTTPClientProtocol.swift
+//  __PROJECT_NAME__
+//
+//  Created by __AUTHOR__ on __DATE__.
+//
+
+import Foundation
+
+public protocol HTTPClientProtocol {
+    func request<T: Decodable>(_ endpoint: some Endpoint) async throws -> T
+}

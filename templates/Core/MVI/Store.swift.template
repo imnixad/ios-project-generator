@@ -1,0 +1,33 @@
+//
+//  Store.swift
+//  __PROJECT_NAME__
+//
+//  Created by __AUTHOR__ on __DATE__.
+//
+
+import Foundation
+import Combine
+
+/// Wraps an `ObservableObject` state model and forwards its change notifications.
+///
+/// Mutate properties on `state` (e.g. `@Published` fields on an `ObservableObject`); the subscription
+/// propagates `objectWillChange` to this store. Keep heavy I/O outside and drive updates via `send` or feature code.
+@MainActor
+public final class Store<S: ObservableObject, I>: ObservableObject {
+    @Published public private(set) var state: S
+
+    private var cancellables = Set<AnyCancellable>()
+
+    public init(initialState: S) {
+        self.state = initialState
+        state.objectWillChange
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
+            .store(in: &cancellables)
+    }
+
+    /// Optional intent hook; default is no-op.
+    public func send(_ intent: I) { }
+}

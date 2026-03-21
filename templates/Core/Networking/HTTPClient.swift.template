@@ -1,0 +1,79 @@
+//
+//  HTTPClient.swift
+//  __PROJECT_NAME__
+//
+//  Created by __AUTHOR__ on __DATE__.
+//
+
+import Foundation
+
+public final class HTTPClient: HTTPClientProtocol {
+    private let session: URLSession
+    private let decoder: JSONDecoder
+
+    public init(session: URLSession = .shared, decoder: JSONDecoder = JSONDecoder()) {
+        self.session = session
+        self.decoder = decoder
+    }
+
+    public func request<T: Decodable>(_ endpoint: some Endpoint) async throws -> T {
+        let urlRequest = try endpoint.urlRequest()
+        let (data, response) = try await performRequest(urlRequest)
+        return try validate(response: response, data: data)
+    }
+
+    private func validate<T: Decodable>(response: URLResponse, data: Data) throws -> T {
+        guard let http = response as? HTTPURLResponse else {
+            throw NetworkError.invalidResponse
+        }
+
+        switch http.statusCode {
+        case 200..<300:
+            do {
+                return try decoder.decode(T.self, from: data)
+            } catch {
+                throw NetworkError.decodingFailed(error)
+            }
+        case 401:
+            throw NetworkError.unauthorized
+        case 403:
+            throw NetworkError.forbidden
+        case 404:
+            throw NetworkError.notFound
+        case 500...599:
+            throw NetworkError.serverError(statusCode: http.statusCode)
+        default:
+            throw NetworkError.serverError(statusCode: http.statusCode)
+        }
+    }
+
+    private func performRequest(_ request: URLRequest) async throws -> (Data, URLResponse) {
+        try await withCheckedThrowingContinuation { continuation in
+            let task = session.dataTask(with: request) { data, response, error in
+                if let error = error {
+                    if let urlError = error as? URLError {
+                        switch urlError.code {
+                        case .notConnectedToInternet, .networkConnectionLost:
+                            continuation.resume(throwing: NetworkError.networkUnavailable)
+                        case .timedOut:
+                            continuation.resume(throwing: NetworkError.timeout)
+                        default:
+                            continuation.resume(throwing: NetworkError.unknown(urlError))
+                        }
+                    } else {
+                        continuation.resume(throwing: NetworkError.unknown(error))
+                    }
+                    return
+                }
+                guard let data = data, let response = response else {
+                    continuation.resume(throwing: NetworkError.invalidResponse)
+                    return
+                }
+                continuation.resume(returning: (data, response))
+            }
+            task.resume()
+        }
+    }
+}
+
+extension HTTPClient: @unchecked Sendable {}

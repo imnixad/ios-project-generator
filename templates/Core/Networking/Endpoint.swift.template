@@ -1,0 +1,36 @@
+//
+//  Endpoint.swift
+//  __PROJECT_NAME__
+//
+//  Created by __AUTHOR__ on __DATE__.
+//
+
+import Foundation
+
+public enum HTTPMethod: String {
+    case get = "GET"
+    case post = "POST"
+    case put = "PUT"
+    case patch = "PATCH"
+    case delete = "DELETE"
+}
+
+/// Describes one API request (`baseURL` + `path`, headers, optional JSON body).
+public protocol Endpoint {
+    var baseURL: URL { get }
+    var method: HTTPMethod { get }
+    var path: String { get }
+    var queryItems: [URLQueryItem] { get }
+    var headers: [String: String] { get }
+    var body: Data? { get }
+}
+
+public extension Endpoint {
+    var queryItems: [URLQueryItem] { [] }
+    var headers: [String: String] { [:] }
+    var body: Data? { nil }
+
+    func urlRequest() throws -> URLRequest {
+        try RequestBuilder.build(from: self)
+    }
+}

@@ -1,0 +1,35 @@
+//
+//  RequestBuilder.swift
+//  __PROJECT_NAME__
+//
+//  Created by __AUTHOR__ on __DATE__.
+//
+
+import Foundation
+
+public struct RequestBuilder {
+    public static func build(from endpoint: some Endpoint) throws -> URLRequest {
+        var components = URLComponents(
+            url: endpoint.baseURL.appendingPathComponent(endpoint.path),
+            resolvingAgainstBaseURL: true
+        )
+        components?.queryItems = endpoint.queryItems
+
+        guard let url = components?.url else {
+            throw NetworkError.invalidURL
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = endpoint.method.rawValue
+        request.httpBody = endpoint.body
+
+        var headers = endpoint.headers
+        if headers["Content-Type"] == nil, endpoint.body != nil {
+            headers["Content-Type"] = "application/json"
+        }
+        headers["Accept"] = "application/json"
+        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
+
+        return request
+    }
+}
